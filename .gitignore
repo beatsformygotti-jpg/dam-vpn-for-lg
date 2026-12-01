@@ -9,7 +9,7 @@ config.json
 *.local.*
 
 # Скачанные сборки Xray и отчёты с ТВ (отчёты уже без секретов, но в Git им не место)
-vendor/
+/vendor/
 reports/
 
 .DS_Store

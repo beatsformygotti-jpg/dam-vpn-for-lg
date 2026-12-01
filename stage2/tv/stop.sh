@@ -42,15 +42,17 @@ SVC=$(cat "$D/svc" 2> /dev/null)
 NSPREV=$(cat "$D/ns.prev" 2> /dev/null)
 
 main() {
+	w=$(cat "$D/watchdog.pid" 2> /dev/null)
+	[ -n "$w" ] && case "$({ tr '\0' ' ' < "/proc/$w/cmdline"; } 2> /dev/null)" in *tvvpn-deadman*) kill "$w" 2> /dev/null ;; esac
+
 	if [ -x "$D/rollback.sh" ]; then
-		sh "$D/rollback.sh" "вручную (tvctl tun-stop)"
+		[ -f "$D/rolled_back" ] || sh "$D/rollback.sh" "вручную"
 		echo "== Журнал отката"
 		sed 's/^/    /' "$D/rollback.log"
 	else
 		echo "• rollback.sh нет — tun-start не доходил до изменений"
 	fi
-	w=$(cat "$D/watchdog.pid" 2> /dev/null)
-	[ -n "$w" ] && case "$({ tr '\0' ' ' < "/proc/$w/cmdline"; } 2> /dev/null)" in *tvvpn-deadman*) kill "$w" 2> /dev/null ;; esac
+	[ "${APP_MODE:-0}" != 1 ] || return 0
 
 	# После включения IPv6 роутер не сразу присылает маршрут — ждём до минуты, если он был до запуска
 	if [ -f "$D/ipv6.default" ] && [ "$PREV6" = 0 ]; then
@@ -72,6 +74,16 @@ main() {
 }
 
 main 2>&1 | mask
+
+if [ "${APP_MODE:-0}" = 1 ]; then
+	if ip link show "$TUN" > /dev/null 2>&1 ||
+		ip rule show | grep -q -E '^(899[0-9]|900[0-9]):' ||
+		[ -n "$(ip route show table "$TABLE" 2>/dev/null)" ]; then
+		exit 1
+	fi
+	rm -rf -- "$D"
+	exit $?
+fi
 
 echo "== Удаление $D: бинарник, конфиги с секретами, журналы"
 rm -rf -- "$D"

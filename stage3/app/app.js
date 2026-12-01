@@ -28,7 +28,7 @@
   var started = false;
   var demoState = {
     connected: false, serverId: "s1", speed: null, ping: null,
-    subscription: { name: "Quattro", count: 529 },
+    subscription: { name: "Quattro", count: 8, updated: 1 },
     servers: [
       { id: "s1", label: "🇸🇪 Швеция", kind: "gRPC", ping: 42 }, { id: "s2", label: "🇫🇮 Финляндия", kind: "REALITY", ping: 38 },
       { id: "s3", label: "🇳🇱 Нидерланды", kind: "REALITY", ping: 55 }, { id: "s4", label: "🇩🇪 Германия", kind: "REALITY", ping: 61 },
@@ -51,7 +51,7 @@
         else if (path === "connect") { s.connected = true; if (body && body.id) s.serverId = body.id; ok({ ok: true }); }
         else if (path === "disconnect") { s.connected = false; ok({ ok: true }); }
         else if (path === "settings") { if (method === "POST") s.settings = body; ok(s.settings); }
-        else if (path === "subscription") ok(s.subscription);
+        else if (path === "subscription" || path === "subscription/refresh") { s.subscription.updated = Date.now(); ok(s.subscription); }
         else ok({});
       }, path === "connect" ? 900 : 150);
     });
@@ -59,13 +59,14 @@
 
   // ---------- состояние и отрисовка ----------
   var st = { status: null, servers: [], settings: {} };
+  var pending = "", notice = "", listKey = "", markedId = null, renderedServers = {};
   function refresh() {
     return Promise.all([api("GET", "status"), api("GET", "servers")]).then(function (r) {
-      st.status = r[0]; st.servers = r[1]; renderMain();
+      st.status = r[0]; st.servers = r[1]; renderServers(); renderMain();
     }).catch(function () {
       if (!started) { started = true; return startBackend().then(refresh); }
       $("state").textContent = "Нет связи";
-      $("sub").textContent = "Фоновая часть не запустилась. На Mac: ./tvctl install-app";
+      $("sub").textContent = "Фоновая часть VPN не отвечает";
     });
   }
   function serverById(id) { for (var i = 0; i < st.servers.length; i++) if (st.servers[i].id === id) return st.servers[i]; return null; }
@@ -73,43 +74,76 @@
     var s = st.status || {}, cur = serverById(s.serverId), main = $("main");
     main.classList.toggle("off", !s.connected);
     $("state").textContent = s.connected ? "Подключено" : (st.servers.length ? "Отключено" : "Нет подписки");
-    $("sub").textContent = cur ? (s.connected ? cur.label : "Сервер: " + cur.label) : "Добавьте подписку — кнопка «+ Подписка»";
+    $("sub").textContent = s.connected && s.serverLabel ? s.serverLabel :
+      cur ? (s.connected ? cur.label : "Сервер: " + cur.label) : "Добавьте подписку через «+ Подписка»";
     $("power").textContent = s.connected ? "Отключить" : (st.servers.length ? "Подключить" : "Добавить подписку");
     $("speed").textContent = s.speed ? s.speed + " Мбит/с" : "—";
-    $("ping").textContent = s.ping ? s.ping + " мс" : "—";
+    $("ping").textContent = s.ping != null ? s.ping + " мс" : "—";
     $("subname").textContent = s.subscription ? s.subscription.name : "нет";
     $("count").textContent = st.servers.length;
-    var list = $("servers"), keep = focused && focused.dataset.id;
+    var statusMessage = notice || (!pending && s.error) || "";
+    $("notice").textContent = statusMessage;
+    $("notice").hidden = !statusMessage;
+    $("power").classList.toggle("busy", !!pending || !!s.busy);
+    $("power").setAttribute("aria-disabled", !!pending || !!s.busy);
+    $("toRefresh").setAttribute("aria-disabled", !!pending || !!s.busy);
+    $("toRefresh").textContent = pending === "subscription/refresh" ? "Обновляем…" : "Обновить серверы";
+    if (renderedServers[markedId]) renderedServers[markedId].classList.remove("cur");
+    markedId = s.serverId;
+    if (renderedServers[markedId]) renderedServers[markedId].classList.add("cur");
+  }
+  function renderServers() {
+    var nextKey = JSON.stringify(st.servers);
+    if (nextKey === listKey) return;
+    listKey = nextKey;
+    var list = $("servers"), keep = focused && focused.dataset.id, scrollTop = list.scrollTop;
+    var fragment = document.createDocumentFragment(), restoredFocus = null;
+    renderedServers = {};
     list.innerHTML = "";
     if (!st.servers.length) list.innerHTML = '<div class="empty">Серверов пока нет. Добавьте подписку с телефона.</div>';
     st.servers.forEach(function (sv) {
       var b = document.createElement("button");
-      b.className = "it" + (sv.id === s.serverId ? " cur" : "");
+      b.className = "it";
       b.setAttribute("data-focus", ""); b.dataset.id = sv.id;
       b.innerHTML = "<span></span><small></small>";
       b.firstChild.textContent = sv.label;
-      b.lastChild.textContent = (sv.ping ? sv.ping + " мс · " : "") + sv.kind;
+      b.lastChild.textContent = (sv.ping != null ? sv.ping + " мс · " : "") + sv.kind;
       b.onclick = function () { choose(sv.id); };
-      list.appendChild(b);
-      if (keep === sv.id) focus(b);
+      renderedServers[sv.id] = b;
+      fragment.appendChild(b);
+      if (keep === sv.id) restoredFocus = b;
     });
+    list.appendChild(fragment);
+    list.scrollTop = scrollTop;
+    if (keep) focus(restoredFocus || $("toRefresh"));
   }
   function choose(id) {
     var s = st.status || {};
     if (s.connected && s.serverId === id) return;
-    busy(true);
-    api("POST", "connect", { id: id }).then(refresh).catch(fail).then(function () { busy(false); });
+    act("connect", { id: id }, s.connected ? "Переключаем сервер…" : "Подключаем VPN…");
   }
-  function busy(on) { $("power").classList.toggle("busy", on); $("power").disabled = on; }
-  function fail(e) { $("sub").textContent = "Не получилось: " + (e && e.message || e); }
+  function act(action, body, progress) {
+    if (pending || (st.status && st.status.busy)) return;
+    pending = action;
+    notice = progress;
+    renderMain();
+    api("POST", action, body).then(function (result) {
+      notice = action === "subscription/refresh" ? "Список обновлён · серверов " + result.count : "";
+    }, function (e) {
+      notice = "Не получилось: " + e.message;
+    }).then(refresh).then(function () {
+      pending = "";
+      renderMain();
+    });
+  }
 
   $("power").onclick = function () {
     var s = st.status || {};
     if (!st.servers.length) return show("add");
-    busy(true);
-    api("POST", s.connected ? "disconnect" : "connect", s.connected ? null : { id: s.serverId })
-      .then(refresh).catch(fail).then(function () { busy(false); });
+    if (s.connected) act("disconnect", null, "Отключаем VPN…");
+    else act("connect", null, "Подключаем VPN…");
   };
+  $("toRefresh").onclick = function () { act("subscription/refresh", null, "Обновляем список серверов…"); };
   $("toAdd").onclick = function () { show("add"); };
   $("toSettings").onclick = function () { show("settings"); };
   $("addBack").onclick = $("setBack").onclick = function () { show("main"); };
@@ -172,7 +206,7 @@
       box.appendChild(b);
     });
     var about = document.createElement("div");
-    about.className = "opt"; about.innerHTML = "<div>О программе<small>D.A.M VPN for LG · github.com/beatsformygotti-jpg/dam-vpn-for-lg</small></div><div class=\"val\">v0.1</div>";
+    about.className = "opt"; about.innerHTML = "<div>О программе<small>D.A.M VPN for LG · github.com/beatsformygotti-jpg/dam-vpn-for-lg</small></div><div class=\"val\">v0.1.1</div>";
     box.appendChild(about);
   }
 
@@ -196,10 +230,15 @@
   // Пространственная навигация: ближайший элемент в нужную сторону
   function move(dx, dy) {
     if (!focused) return focus(first());
+    if (focused.classList.contains("it") && dy) {
+      return focus(dy < 0 ? (focused.previousElementSibling || $("toRefresh")) : (focused.nextElementSibling || $("toAdd")));
+    }
     var a = focused.getBoundingClientRect(), ax = a.left + a.width / 2, ay = a.top + a.height / 2, best = null, bestD = 1e9;
+    var viewport = $("servers").getBoundingClientRect();
     $(current).querySelectorAll("[data-focus]").forEach(function (el) {
       if (el === focused) return;
       var b = el.getBoundingClientRect(); if (!b.width) return;
+      if (el.classList.contains("it") && (b.bottom <= viewport.top || b.top >= viewport.bottom)) return;
       var bx = b.left + b.width / 2, by = b.top + b.height / 2, px = (bx - ax) * dx, py = (by - ay) * dy;
       if ((dx && px <= 0) || (dy && py <= 0)) return;
       var d = (dx ? Math.abs(bx - ax) + Math.abs(by - ay) * 3 : Math.abs(by - ay) + Math.abs(bx - ax) * 3);
@@ -219,5 +258,16 @@
   document.addEventListener("visibilitychange", function () { if (!document.hidden) refresh(); });
 
   refresh().then(function () { focus($("power")); });
-  setInterval(function () { if (current === "main") api("GET", "status").then(function (s) { st.status = s; renderMain(); }).catch(function () {}); }, 5000);
+  setInterval(function () {
+    if (current !== "main" || pending) return;
+    api("GET", "status").then(function (s) {
+      if (pending) return;
+      var previous = st.status || {};
+      if (s.error && s.error !== previous.error) notice = "";
+      st.status = s;
+      if ((s.subscription || {}).updated !== (previous.subscription || {}).updated) return refresh();
+      renderMain();
+    }).catch(function () {});
+  }, 5000);
+  setInterval(function () { if (current === "main" && !pending) refresh(); }, 20000);
 })();

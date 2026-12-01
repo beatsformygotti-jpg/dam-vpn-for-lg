@@ -23,19 +23,19 @@ VPN для всего телевизора LG на webOS: YouTube, браузе�
 |---|---|---|
 | 1 | Движок: Xray на ТВ, проверка VLESS + gRPC + TLS | готово, проверено на ТВ |
 | 2 | Весь трафик ТВ через VPN (TUN), DNS через VPN, откат | готово, проверено на ТВ |
-| 3 | Приложение с интерфейсом «Стекло», подписка по QR, автозапуск, `.ipk` | версия 0.1.0, проверено на ТВ |
+| 3 | Приложение с интерфейсом «Стекло», подписка по QR, автозапуск, `.ipk` | версия 0.1.1, проверено на ТВ |
 
 Проверено на LG 86UR81006LA, webOS TV 10.3.2 (webOS 25), root через Homebrew Channel.
 
 ## Установка на телевизор
 
-1. Скачайте `com.damstudio.vpn_0.1.0_all.ipk` из [Releases](../../releases).
+1. Скачайте `com.damstudio.vpn_0.1.1_all.ipk` из [Releases](../../releases/latest).
 2. Поставьте его одним из способов:
    - **webOS Dev Manager** на компьютере → ваш ТВ → «Install» → выберите файл;
-   - **по SSH** (root): `cat com.damstudio.vpn_0.1.0_all.ipk | ssh root@АДРЕС_ТВ 'cat > /tmp/d.ipk && luna-send-pub -n 4 luna://com.webos.appInstallService/dev/install "{\"id\":\"com.damstudio.vpn\",\"ipkUrl\":\"/tmp/d.ipk\",\"subscribe\":true}"'`;
+   - **по SSH** (root): `cat com.damstudio.vpn_0.1.1_all.ipk | ssh root@АДРЕС_ТВ 'cat > /tmp/d.ipk && luna-send-pub -n 4 luna://com.webos.appInstallService/dev/install "{\"id\":\"com.damstudio.vpn\",\"ipkUrl\":\"/tmp/d.ipk\",\"subscribe\":true}"'`;
    - с Mac из этого репозитория: `stage1/mac/tvctl install-app`.
 3. Откройте **D.A.M VPN** в списке приложений ТВ → «+ Подписка» → отсканируйте QR-код телефоном, вставьте ссылку на подписку, «Готово».
-4. Выберите сервер → «Подключить». Фоновая часть с правами root запускается сама через Homebrew Channel.
+4. Выберите сервер и нажмите OK на пульте. Фоновая часть с правами root запускается сама через Homebrew Channel. Кнопка «Обновить серверы» над списком загружает актуальные серверы из подписки.
 
 Если на телефоне включён VPN, страница добавления подписки может не открыться — выключите его на минуту.
 

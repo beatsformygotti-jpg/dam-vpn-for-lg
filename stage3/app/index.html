@@ -16,6 +16,7 @@
     <div class="logo"><span>D.A.M</span>VPN for LG</div>
     <div class="state" id="state">Отключено</div>
     <div class="sub" id="sub">—</div>
+    <div class="notice" id="notice" role="status" hidden></div>
     <button class="pill" id="power" data-focus>Подключить</button>
     <div class="chips">
       <div class="chip"><small>Скорость</small><b id="speed">—</b></div>
@@ -24,7 +25,10 @@
     </div>
   </div>
   <div class="panel right">
-    <div class="head"><span>Все серверы</span><span id="count">0</span></div>
+    <div class="head">
+      <span>Все серверы <small id="count">0</small></span>
+      <button class="tool refresh" id="toRefresh" data-focus>Обновить серверы</button>
+    </div>
     <div class="list" id="servers"></div>
     <div class="tools">
       <button class="tool" id="toAdd" data-focus>+ Подписка</button>

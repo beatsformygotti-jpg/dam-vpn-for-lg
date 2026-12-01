@@ -43,6 +43,16 @@ netsnap() {
 	} 2>/dev/null | sed -e 's/ expires [0-9]*sec//g' -e 's/ linkdown//g'
 }
 home_hash() { curl -s --max-time 15 https://api.ipify.org | sha256sum | cut -c1-64; }
+app_probe() {
+	local ip
+	case "$1" in
+		ipify) ip=$(curl -4fsS --connect-timeout 4 --max-time 8 https://api.ipify.org) || return 1 ;;
+		cloudflare) ip=$(curl -4fsS --connect-timeout 4 --max-time 8 https://1.1.1.1/cdn-cgi/trace) || return 1
+			ip=$(printf '%s\n' "$ip" | sed -n 's/^ip=//p') ;;
+	esac
+	printf '%s\n' "$ip" | grep -Eq '^[0-9]+(\.[0-9]+){3}$' || return 1
+	printf '%s' "$ip" | sha256sum | cut -c1-64
+}
 
 write_rollback() {
 	cat > "$D/rollback.sh" << 'EOF'
@@ -119,7 +129,12 @@ main() {
 	echo "== Сеть: WAN $WAN, локальная сеть $LAN, шлюз $GW, DNS роутера: $(echo $DNS4)"
 	[ "$DPORT" = 1 ] && echo "   ip rule понимает dport — DNS пойдёт в туннель" || echo "⚠ ip rule не понимает dport — DNS пойдёт мимо туннеля"
 
-	home_hash > "$D/home.sha"
+	if [ "${APP_MODE:-0}" = 1 ]; then
+		home_ipify=$(app_probe ipify)
+		home_cloudflare=$(app_probe cloudflare)
+	else
+		home_hash > "$D/home.sha"
+	fi
 	netsnap > "$D/net.before"
 	echo "$WAN" > "$D/wan"
 	echo "$TVIP" > "$D/tvip"
@@ -193,20 +208,49 @@ main() {
 	ip rule show | grep -E '^(899[0-9]|900[0-9]):'
 	ip route show table $TABLE
 
-	# «Мёртвая рука»: откат, если нет подтверждения; затем откат по предельному времени. Сверяет номер сессии.
-	nohup sh -c 's() { [ "$(cat "$3/session" 2> /dev/null)" = "$4" ]; }
-		sleep "$1"; s "$@" && [ ! -f "$3/confirmed" ] && sh "$3/rollback.sh" "мёртвая рука: нет подтверждения за $1 с"
-		sleep "$2"; s "$@" && sh "$3/rollback.sh" "предельное время работы"' \
-		tvvpn-deadman "$DEADMAN" "$((MAXTTL - DEADMAN))" "$D" "$session" < /dev/null > /dev/null 2>&1 &
+	# Сессия защищает новый туннель от таймера предыдущего подключения.
+	nohup sh -c '
+		deadline=$(($(date +%s) + $1))
+		expires=$(($(date +%s) + $2))
+		while [ "$(cat "$3/session" 2>/dev/null)" = "$4" ] && [ ! -f "$3/rolled_back" ]; do
+			now=$(date +%s)
+			if ! grep -Fq "$3/xray" "/proc/$5/cmdline" 2>/dev/null; then
+				sh "$3/rollback.sh" "Xray завершился"
+				break
+			fi
+			if [ "$now" -ge "$deadline" ] && [ ! -f "$3/confirmed" ]; then
+				sh "$3/rollback.sh" "мёртвая рука: нет подтверждения за $1 с"
+				break
+			fi
+			if [ "$now" -ge "$expires" ]; then
+				sh "$3/rollback.sh" "предельное время работы"
+				break
+			fi
+			sleep 5
+		done' \
+		tvvpn-deadman "$DEADMAN" "$MAXTTL" "$D" "$session" "$pid" < /dev/null > /dev/null 2>&1 &
 	echo $! > "$D/watchdog.pid"
 
 	echo "== Первая проверка: внешний IP без прокси, как у приложений ТВ"
-	now=$(home_hash)
-	if [ "$now" = "$(sha256sum < /dev/null | cut -c1-64)" ]; then undo "интернет через туннель не отвечает"; return 1; fi
-	if [ "$now" = "$(cat "$D/home.sha")" ]; then undo "IP не изменился — трафик идёт мимо туннеля"; return 1; fi
+	if [ "${APP_MODE:-0}" = 1 ]; then
+		now=$(app_probe ipify)
+		if [ -z "$now" ] || [ "$now" = "$home_ipify" ]; then
+			now=$(app_probe cloudflare)
+			home=$home_cloudflare
+		else
+			home=$home_ipify
+		fi
+		[ -n "$now" ] || { undo "интернет через туннель не отвечает"; return 1; }
+		[ "$now" != "$home" ] || { undo "внешний IP не изменился"; return 1; }
+		printf 'app\n' > "$D/confirmed" || { undo "не удалось подтвердить соединение"; return 1; }
+	else
+		now=$(home_hash)
+		if [ "$now" = "$(sha256sum < /dev/null | cut -c1-64)" ]; then undo "интернет через туннель не отвечает"; return 1; fi
+		if [ "$now" = "$(cat "$D/home.sha")" ]; then undo "IP не изменился — трафик идёт мимо туннеля"; return 1; fi
+	fi
 	echo "✔ трафик ТВ идёт через VPN (IP отличается от домашнего)"
 	echo
-	echo "Подтвердите в течение $DEADMAN с: tvctl tun-confirm — иначе откат выполнится сам."
+	[ "${APP_MODE:-0}" = 1 ] || echo "Подтвердите в течение $DEADMAN с: tvctl tun-confirm — иначе откат выполнится сам."
 	echo "Предельное время работы: $MAXTTL с. Остановить раньше: tvctl tun-stop."
 }
 
